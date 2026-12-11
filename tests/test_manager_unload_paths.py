@@ -127,21 +127,6 @@ def test_disconnect_after_shutdown_writes_dirty_state_to_the_file(fixture, tmp_p
     fixture.mock_gcode.run_script_from_command.assert_not_called()
 
 
-def test_disconnect_while_running_saves_dirty_state_through_gcode(fixture, tmp_path):
-    saved = tmp_path / "saved_variables.cfg"
-    fixture.mock_save_vars.filename = str(saved)
-    fixture.mock_printer.is_shutdown = Mock(return_value=False)
-    manager, _ = build(fixture)
-    manager.state.set("ace_current_index", 3)
-    fixture.mock_gcode.run_script_from_command.reset_mock()
-
-    manager._handle_disconnect()
-
-    scripts = [c.args[0] for c in fixture.mock_gcode.run_script_from_command.call_args_list]
-    assert "SAVE_VARIABLE VARIABLE=ace_current_index VALUE=3" in scripts
-    assert not saved.exists()
-
-
 def test_failing_lane_sync_shutdown_does_not_abort_disconnect(fixture, caplog):
     fixture.mock_printer.is_shutdown = Mock(return_value=False)
     manager, instance = build(fixture)

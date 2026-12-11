@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ace.manager import AceManager
+from tests.kalico_gcode_fake import KalicoGCodeFake, FakeMutex
 from ace.config import (
     ACE_INSTANCES,
     INSTANCE_MANAGERS,
@@ -477,9 +478,11 @@ class TestValidateStartupToolState(unittest.TestCase):
         manager._validate_startup_tool_state.assert_not_called()
 
         # ...but scheduled via reactor.register_callback.
-        self.mock_reactor.register_callback.assert_called_once()
-        deferred_callback = self.mock_reactor.register_callback.call_args[0][0]
-        deferred_callback(0.0)
+        # _handle_ready also schedules the ACE_Pro pin sync under the
+        # G-code mutex; run every scheduled callback.
+        self.mock_gcode.mutex = FakeMutex()
+        for scheduled in self.mock_reactor.register_callback.call_args_list:
+            scheduled.args[0](0.0)
         manager._validate_startup_tool_state.assert_called_once()
 
     def test_handle_ready_disabled_still_defers_validate(self):
@@ -511,9 +514,11 @@ class TestValidateStartupToolState(unittest.TestCase):
 
         manager._handle_ready()
 
-        self.mock_reactor.register_callback.assert_called_once()
-        deferred_callback = self.mock_reactor.register_callback.call_args[0][0]
-        deferred_callback(0.0)
+        # _handle_ready also schedules the ACE_Pro pin sync under the
+        # G-code mutex; run every scheduled callback.
+        self.mock_gcode.mutex = FakeMutex()
+        for scheduled in self.mock_reactor.register_callback.call_args_list:
+            scheduled.args[0](0.0)
         manager._validate_startup_tool_state.assert_called_once()
 
     def _run_ready_with_validation(self, validate_side_effect):

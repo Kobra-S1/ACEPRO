@@ -28,6 +28,7 @@ from .config import (
     create_inventory,
 )
 from .persistent_state import PersistentState
+from .gcode_lock import run_with_gcode_lock
 from .tool_base import apply_tool_base, rdm_in_ace_path
 from .intake_gated import (
     PATHS,
@@ -352,6 +353,7 @@ class AceManager:
             "ace_connection_supervision", True
         )
         self._connection_issue_shown = False  # Track if dialog is currently shown
+        self._idle_flush_scheduled = False
         # The issue a queued connection pause shows (connection_pause).
         self._pending_connection_issue = None
         self._last_connection_status = {}     # Track per-instance connection state
@@ -451,7 +453,13 @@ class AceManager:
             f"ACE: Syncing virtual pin to saved state: {self._ace_pro_enabled}"
         )
         pin_value = 1.0 if self._ace_pro_enabled else 0.0
-        self.gcode.run_script_from_command(f"SET_PIN PIN=ACE_Pro VALUE={pin_value}")
+        # klippy:ready does not hold the G-code mutex. The state monitor
+        # follows the ACE_Pro pin, so it starts in the same locked action,
+        # once the pin holds the saved state.
+        run_with_gcode_lock(
+            self.reactor, self.gcode,
+            lambda: self._sync_pin_and_start_monitoring(pin_value),
+        )
 
         if self._ace_pro_enabled:
             for instance in self._iter_unique_transport_instances():
@@ -477,6 +485,8 @@ class AceManager:
         # Publish initial lane_data snapshot for Orca pull-mode sync.
         self._sync_moonraker_lane_data(force=True, reason="klippy_ready")
 
+    def _sync_pin_and_start_monitoring(self, pin_value):
+        self.gcode.run_script_from_command(f"SET_PIN PIN=ACE_Pro VALUE={pin_value}")
         self._start_monitoring()
 
     def _find_stale_binding_keys(self):
@@ -627,15 +637,12 @@ class AceManager:
         self.gcode.respond_info("ACE: Disconnecting")
 
         # Flush any dirty persistent state to disk before we tear down.
-        # If Klipper already shut down (e.g. disconnect fires right after a
-        # klippy:shutdown), the GCode queue is unavailable and the normal
-        # flush()'s SAVE_VARIABLE commands would just raise "Printer is
-        # shutdown" - use the direct, GCode-free write path instead.
+        # Use the direct, GCode-free write path: after a klippy:shutdown
+        # SAVE_VARIABLE raises "Printer is shutdown", and this handler does
+        # not hold the G-code mutex, which Kalico requires for
+        # run_script_from_command().
         try:
-            if self.printer.is_shutdown():
-                self.state.flush_direct()
-            else:
-                self.state.flush()
+            self.state.flush_direct()
         except Exception:
             logging.exception("ACE: Failed to flush state on disconnect")
 
@@ -2899,7 +2906,7 @@ class AceManager:
         this method only acts as a safety net for idle / standalone
         commands that left variables dirty.
         """
-        if not self.state.has_pending:
+        if not self.state.has_pending or self._idle_flush_scheduled:
             return
 
         # Check whether a print is in progress — if so, leave dirty
@@ -2915,10 +2922,16 @@ class AceManager:
             except Exception:
                 pass
 
+        # The monitor timer does not hold the G-code mutex that
+        # SAVE_VARIABLE needs; one flush waits for it at a time.
+        self._idle_flush_scheduled = True
+        run_with_gcode_lock(self.reactor, self.gcode, self._run_idle_flush)
+
+    def _run_idle_flush(self):
         try:
             self.state.flush()
-        except Exception:
-            logging.exception("ACE: Idle flush failed")
+        finally:
+            self._idle_flush_scheduled = False
 
     def _check_connection_health(self, eventtime):
         """
@@ -2978,7 +2991,8 @@ class AceManager:
                         for i in self.instances
                     )
                     if all_stable:
-                        self._close_connection_dialog()
+                        run_with_gcode_lock(
+                            self.reactor, self.gcode, self._close_connection_dialog)
                         self._connection_issue_shown = False
 
         # If we have unstable instances and haven't shown dialog yet
@@ -3119,13 +3133,21 @@ class AceManager:
             self.gcode.respond_info(
                 f"ACE: Connection issue detected - {details_str}"
             )
-            self._show_connection_issue_dialog(unstable_instances, is_printing=True)
+            run_with_gcode_lock(
+                self.reactor, self.gcode,
+                lambda: self._show_connection_issue_dialog(
+                    unstable_instances, is_printing=True),
+            )
         else:
             # Just show informational dialog
             self.gcode.respond_info(
                 f"ACE: Connection issue detected - {details_str}"
             )
-            self._show_connection_issue_dialog(unstable_instances, is_printing=False)
+            run_with_gcode_lock(
+                self.reactor, self.gcode,
+                lambda: self._show_connection_issue_dialog(
+                    unstable_instances, is_printing=False),
+            )
 
         self._connection_issue_shown = True
 
