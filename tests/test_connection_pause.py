@@ -10,6 +10,8 @@ feeding the active tool pauses a print.
 """
 from unittest.mock import Mock
 
+from tests.kalico_gcode_fake import FakeMutex
+
 from ace import connection_pause
 from ace.config import set_tool_base
 from ace.manager import AceManager
@@ -39,6 +41,7 @@ def make_manager(current_tool=0, print_state="printing"):
         side_effect=lambda key, default=None:
             current_tool if key == "ace_current_index" else default)
     manager.gcode = Mock()
+    manager.gcode.mutex = FakeMutex()
     manager.reactor = FakeReactor()
     manager._connection_issue_shown = False
     manager._pending_connection_issue = None

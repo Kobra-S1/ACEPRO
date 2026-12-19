@@ -38,6 +38,7 @@ state disambiguates, with generation-specific timing:
 import logging
 
 from . import monitor_events
+from .gcode_lock import run_with_gcode_lock
 
 from .config import (
     SENSOR_RUNOUT,
@@ -216,6 +217,17 @@ class RunoutMonitor:
 
         return active
 
+    def _sync_active_tool_macro(self, tool):
+        """Mirror the active tool into _ACE_STATE for the printer macros.
+
+        Called from the monitor timer, which does not hold the G-code mutex.
+        """
+        script = f"SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE={tool}"
+        run_with_gcode_lock(
+            self.reactor, self.gcode,
+            lambda: self.gcode.run_script_from_command(script),
+        )
+
     def _monitor_runout(self, eventtime):
         """
         Monitor filament runout during printing.
@@ -294,13 +306,7 @@ class RunoutMonitor:
                     f"(sensor: False, tool: T{current_tool})"
                 )
 
-            # Sync macro state
-            try:
-                self.gcode.run_script_from_command(
-                    f"SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE={current_tool}"
-                )
-            except Exception as e:
-                self.gcode.respond_info(f"ACE: Could not sync macro state: {e}")
+            self._sync_active_tool_macro(current_tool)
 
             return eventtime + 0.05
 
@@ -369,12 +375,7 @@ class RunoutMonitor:
                     self.gcode.respond_info("ACE: Restoring runout monitoring after print stop")
                     self.set_detection_active(True)
 
-                try:
-                    self.gcode.run_script_from_command(
-                        "SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE=-1"
-                    )
-                except Exception as e:
-                    self.gcode.respond_info(f"ACE: Could not sync macro state on print stop: {e}")
+                self._sync_active_tool_macro(-1)
 
                 return eventtime + 0.2
 
@@ -403,13 +404,7 @@ class RunoutMonitor:
                         self.set_detection_active(True)
                         self.gcode.respond_info("ACE: Runout detection enabled (baseline init)")
 
-                # Sync macro state
-                try:
-                    self.gcode.run_script_from_command(
-                        f"SET_GCODE_VARIABLE MACRO=_ACE_STATE VARIABLE=active VALUE={current_tool}"
-                    )
-                except Exception as e:
-                    self.gcode.respond_info(f"ACE: Could not sync macro state: {e}")
+                self._sync_active_tool_macro(current_tool)
 
                 return eventtime + 0.05
 

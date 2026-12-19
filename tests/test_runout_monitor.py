@@ -1630,19 +1630,6 @@ class TestMonitorRunoutEdgeCases:
         assert monitor.last_printing_active is False
         assert monitor.last_print_state == ""
 
-    def test_print_start_logs_macro_sync_failure(self):
-        """Print start should log macro sync failures."""
-        monitor = self._build_monitor(print_state='printing', sensor_state=True)
-        monitor.runout_detection_active = False
-        self.gcode.run_script_from_command.side_effect = Exception("macro fail")
-
-        next_time = monitor._monitor_runout(0.0)
-
-        log_messages = [c[0][0] for c in self.gcode.respond_info.call_args_list]
-        assert any("could not sync macro state" in msg.lower() for msg in log_messages)
-        assert monitor.runout_detection_active is True
-        assert next_time == 0.05
-
     def test_debug_autorecovery_enables_detection(self):
         """Debug block should auto-recover when detection was disabled."""
         monitor = self._build_monitor(print_state='printing', sensor_state=True)
@@ -1659,20 +1646,6 @@ class TestMonitorRunoutEdgeCases:
         assert monitor.monitor_debug_counter == 0
         assert next_time == 0.05
 
-    def test_print_stop_restores_detection_and_logs_macro_error(self):
-        """Print stop should restore detection when disabled and log macro errors."""
-        monitor = self._build_monitor(print_state='complete', sensor_state=False)
-        monitor.runout_detection_active = True
-        monitor.last_printing_active = True
-        monitor.last_print_state = 'printing'
-        self.gcode.run_script_from_command.side_effect = Exception("stop sync fail")
-
-        next_time = monitor._monitor_runout(0.5)
-
-        log_messages = [c[0][0] for c in self.gcode.respond_info.call_args_list]
-        assert any("could not sync macro state on print stop" in msg.lower() for msg in log_messages)
-        assert next_time == 0.7
-
     def test_baseline_enables_detection_when_sensor_present(self):
         """Baseline init should enable detection when sensor reports filament."""
         monitor = self._build_monitor(print_state='printing', sensor_state=True)
@@ -1686,20 +1659,6 @@ class TestMonitorRunoutEdgeCases:
         assert monitor.prev_toolhead_sensor_state is True
         log_messages = [c[0][0] for c in self.gcode.respond_info.call_args_list]
         assert next_time == 1.05
-
-    def test_baseline_macro_sync_failure_is_logged(self):
-        """Baseline sync failures should be reported."""
-        monitor = self._build_monitor(print_state='printing', sensor_state=False)
-        monitor.runout_detection_active = True
-        monitor.last_printing_active = True
-        monitor.last_print_state = 'printing'
-        monitor.prev_toolhead_sensor_state = None
-        self.gcode.run_script_from_command.side_effect = Exception("baseline fail")
-
-        monitor._monitor_runout(2.0)
-
-        log_messages = [c[0][0] for c in self.gcode.respond_info.call_args_list]
-        assert any("could not sync macro state" in msg.lower() for msg in log_messages)
 
     def test_command_error_shutdown_disables_monitor(self):
         """command_error with shutdown should stop monitoring."""

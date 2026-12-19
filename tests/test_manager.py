@@ -18,6 +18,7 @@ import tempfile
 import time
 
 from ace.manager import AceManager, toolchange_in_progress_guard
+from tests.kalico_gcode_fake import KalicoGCodeFake, FakeMutex
 from ace.config import (
     SLOT_PARK_STATE_PARKED,
     ACE_INSTANCES,
@@ -521,7 +522,9 @@ class TestHandleReady(unittest.TestCase):
         with patch('ace.manager.AceInstance', side_effect=self._instance_factory), \
              patch('ace.manager.EndlessSpool'), \
              patch('ace.manager.RunoutMonitor'):
-            return AceManager(self.mock_config, dummy_ace_count=1)
+            manager = AceManager(self.mock_config, dummy_ace_count=1)
+        self.gcode_fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
+        return manager
 
     def test_enabled_path_sets_toolhead_and_connects(self):
         manager = self._build_manager()
@@ -529,6 +532,7 @@ class TestHandleReady(unittest.TestCase):
         manager._start_monitoring = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         self.assertIs(manager.instances[0].toolhead, self.mock_toolhead)
         self.mock_gcode.run_script_from_command.assert_any_call("SET_PIN PIN=ACE_Pro VALUE=1.0")
@@ -543,6 +547,7 @@ class TestHandleReady(unittest.TestCase):
         manager._start_monitoring = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         manager.instances[0].serial_mgr.connect_to_ace.assert_called_once_with(230400)
 
@@ -553,6 +558,7 @@ class TestHandleReady(unittest.TestCase):
         manager._start_monitoring = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         self.mock_gcode.run_script_from_command.assert_any_call("SET_PIN PIN=ACE_Pro VALUE=0.0")
         manager.instances[0].serial_mgr.connect_to_ace.assert_not_called()
@@ -567,6 +573,7 @@ class TestHandleReady(unittest.TestCase):
         manager._setup_sensors = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         manager.runout_monitor.start_monitoring.assert_called_once()
 
@@ -576,6 +583,7 @@ class TestHandleReady(unittest.TestCase):
         manager._setup_sensors = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         manager.runout_monitor.start_monitoring.assert_not_called()
 
@@ -585,6 +593,7 @@ class TestHandleReady(unittest.TestCase):
         manager._setup_sensors = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         timers = [c.args[0] for c in
                   self.mock_reactor.register_timer.call_args_list]
@@ -727,7 +736,9 @@ class TestSharedAce2Transport(unittest.TestCase):
              patch("ace.manager.AceSerialManager", side_effect=self._serial_manager_factory), \
              patch("ace.manager.EndlessSpool"), \
              patch("ace.manager.RunoutMonitor"):
-            return AceManager(self.mock_config, dummy_ace_count=ace_count)
+            manager = AceManager(self.mock_config, dummy_ace_count=ace_count)
+        self.gcode_fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
+        return manager
 
     def test_manager_reuses_shared_transport_for_ace2_instances(self):
         manager = self._build_manager()
@@ -747,6 +758,7 @@ class TestSharedAce2Transport(unittest.TestCase):
         manager._start_shared_bus_runtime = Mock()
 
         manager._handle_ready()
+        self.gcode_fake.run_callbacks()
 
         shared_serial_mgr = manager.instances[0].serial_mgr
         shared_serial_mgr.connect_to_ace.assert_called_once_with(230400)
@@ -5129,7 +5141,9 @@ class TestUpdateAceSupportActiveState(unittest.TestCase):
             self.mock_printer.lookup_object.return_value
         )
 
+        fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
         self.manager._flush_if_idle(0.0)
+        fake.run_callbacks()
         self.assertFalse(self.manager.state.has_pending)
 
     def test_flush_if_idle_skips_when_printing(self):
@@ -5494,7 +5508,9 @@ class TestHandleConnectionIssue(unittest.TestCase):
             (Mock(get_status=Mock(side_effect=Exception("boom"))) if name == "print_stats" else None)
         )
 
+        fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
         self.manager._handle_connection_issue(unstable, eventtime=0.0)
+        fake.run_callbacks()
 
         self.manager._show_connection_issue_dialog.assert_called_once_with(unstable, is_printing=False)
         self.assertTrue(self.manager._connection_issue_shown)
@@ -6438,7 +6454,9 @@ class TestCheckConnectionHealth(unittest.TestCase):
         manager._connection_issue_shown = True
         manager._close_connection_dialog = Mock()
 
+        fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
         manager._check_connection_health(eventtime=5.0)
+        fake.run_callbacks()
 
         msgs = [str(c.args[0]) for c in self.mock_gcode.respond_info.call_args_list]
         self.assertTrue(any("Connection stabilized" in m for m in msgs))

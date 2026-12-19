@@ -11,6 +11,7 @@ from ace.config import ACE_INSTANCES, INSTANCE_MANAGERS
 from ace.manager import AceManager
 from ace.instance import AceInstance
 from ace.runout_monitor import RunoutMonitor
+from tests.kalico_gcode_fake import KalicoGCodeFake, FakeMutex
 
 
 # ---------------------------------------------------------------------------
@@ -406,9 +407,11 @@ class TestResumeEdgeTriggersVerification:
         monitor, manager, reactor = self._make_monitor("paused", "printing")
         monitor._monitor_runout(100.0)
         assert reactor.register_callback.called
-        # Executing the scheduled callback must invoke the manager verify
-        cb = reactor.register_callback.call_args[0][0]
-        cb(101.0)
+        # Executing the scheduled callbacks must invoke the manager verify;
+        # the active-tool macro sync is scheduled too.
+        monitor.gcode.mutex = FakeMutex()
+        for scheduled in reactor.register_callback.call_args_list:
+            scheduled[0][0](101.0)
         manager.verify_feed_assist_for_tool.assert_called_once_with(4)
 
     def test_no_verify_without_tool(self):
