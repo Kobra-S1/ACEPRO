@@ -1289,6 +1289,22 @@ def cmd_ACE_RESET_ACTIVE_TOOLHEAD(gcmd):
     gcmd.respond_info(f"ACE[{ace.instance_num}]: Active toolhead state reset")
 
 
+def cmd_ACE_RESET(gcmd):
+    """ACE_RESET_ACTIVE_TOOLHEAD for a front end's Reset button.
+
+    Refuses whenever "no tool loaded" could be false: the next toolchange
+    would then feed into an occupied path. The slot inventory stays.
+    """
+    manager = ace_get_manager()
+    if manager.toolchange_in_progress:
+        raise gcmd.error("ACE_RESET refused: a toolchange is running")
+    if manager._is_printing_or_paused():
+        raise gcmd.error("ACE_RESET refused: a print is running or paused")
+    if not manager.is_filament_path_free():
+        raise gcmd.error("ACE_RESET refused: a sensor shows filament, unload it first")
+    cmd_ACE_RESET_ACTIVE_TOOLHEAD(gcmd)
+
+
 def _check_ace_tool(gcmd, tool):
     """Refuse a TOOL= that is neither -1 (none) nor one of the ACE's tools."""
     first = get_tool_offset(0)
@@ -2592,6 +2608,9 @@ ACE_COMMANDS = [
     ("ACE_GET_CONNECTION_STATUS", cmd_ACE_GET_CONNECTION_STATUS,
      "Get connection status for all ACE instances (connected, stable, retry info)"),
     ("ACE_RECONNECT", cmd_ACE_RECONNECT, "Reconnect ACE serial. INSTANCE= DELAY=5"),
+    ("ACE_RECOVER", cmd_ACE_RECONNECT, "Same as ACE_RECONNECT"),
+    ("ACE_RESET", cmd_ACE_RESET,
+     "ACE_RESET_ACTIVE_TOOLHEAD, refused while printing or with filament in the path"),
     ("ACE_REDETECT", cmd_ACE_REDETECT,
      "Re-detect an instance mis-typed at startup (e.g. late ACE2 adapter). Discovery-gated, safe."),
     ("ACE_GET_CURRENT_INDEX", cmd_ACE_GET_CURRENT_INDEX, "Query currently loaded tool index"),

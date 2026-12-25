@@ -1305,6 +1305,7 @@ The integration handles three ways of identifying spools:
 |---------|-------------|------------|
 | `ACE_SET_PURGE_AMOUNT` | Override purge for next tool change | `PURGELENGTH=<mm> [PURGESPEED=<mm/min>] [INSTANCE=<0-3>]` |
 | `ACE_RESET_ACTIVE_TOOLHEAD` | Reset feed assist on all instances, clear current and target tool (-1), filament position to bowden | - |
+| `ACE_RESET` | As `ACE_RESET_ACTIVE_TOOLHEAD`, for a front end's Reset button. Refused during a toolchange or print (also paused), and while a path sensor shows filament | - |
 | `ACE_TANGLE_DETECTION` | Toggle tangle detection live | `[ENABLE=0\|1]` omit to query |
 | `_ACE_TANGLE_DISABLE_AND_RESUME` | Internal: tangle prompt button, disables tangle detection and resumes | - |
 | `_ACE_MONITOR_EVENT` | Internal: runs a runout, tangle or dryer-resume event behind the G-code command running when it was detected | - |
@@ -1317,6 +1318,7 @@ The integration handles three ways of identifying spools:
 | `ACE_GET_STATUS` | Query ACE hardware status | `[INSTANCE=<0-3>] [VERBOSE=1]` - omit INSTANCE for all, VERBOSE=1 for detailed output |
 | `ACE_GET_CONNECTION_STATUS` | Query connection stability for all instances | - |
 | `ACE_RECONNECT` | Manually reconnect serial | `[INSTANCE=<0-3>] [DELAY=5]` - omit INSTANCE for all, DELAY=reconnect delay in seconds |
+| `ACE_RECOVER` | Same as `ACE_RECONNECT`, for a front end's Recover button | `[INSTANCE=<0-3>] [DELAY=5]` |
 | `ACE_REDETECT` | Re-detect an instance mis-typed at startup (e.g. ACE2 adapter enumerated late) | - |
 | `ACE_RESET_SHARED_BUS_BINDINGS` | Clear persisted ACE2 shared-bus bindings | `[RECONNECT=1\|0] [DELAY=2.0]` |
 | `ACE_CLEANUP_STALE_VARS` | List stale ACE saved variables; delete them with `CONFIRM=1` | `[CONFIRM=1]` |
