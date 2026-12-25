@@ -1302,6 +1302,10 @@ def cmd_ACE_RESET(gcmd):
         raise gcmd.error("ACE_RESET refused: a print is running or paused")
     if not manager.is_filament_path_free():
         raise gcmd.error("ACE_RESET refused: a sensor shows filament, unload it first")
+    held = manager.inlets_holding_filament()
+    if held:
+        raise gcmd.error(
+            f"ACE_RESET refused: filament in inlet {', '.join(map(str, held))}, unload it first")
     cmd_ACE_RESET_ACTIVE_TOOLHEAD(gcmd)
 
 

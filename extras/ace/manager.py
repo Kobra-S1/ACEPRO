@@ -1058,6 +1058,15 @@ class AceManager:
         tool = ask() if callable(ask) else None
         return -1 if tool is None else tool
 
+    def inlets_holding_filament(self):
+        """The inlets whose switch sees filament, as the printer object named
+        in toolhead_paths knows them (optional detected_inlets()). The
+        toolhead sensor follows one inlet only; [] when there is nobody to ask.
+        """
+        ask = getattr(getattr(self, "_toolhead_owner", None),
+                      "detected_inlets", None)
+        return list(ask()) if callable(ask) else []
+
     def _disable_all_sensor_detection(self):
         """Disable automatic pause for all sensors."""
         for name, sensor in self.sensors.items():
