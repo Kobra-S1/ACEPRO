@@ -1373,8 +1373,8 @@ ACE_GET_STATUS [INSTANCE=<n>] [VERBOSE=1]
                                            # VERBOSE=0 (default): compact JSON
                                            
 ACE_RECONNECT [INSTANCE=<n>]               # Reconnect serial connection(s)
-ACE_RECOVER [INSTANCE=<n>]                 # Same as ACE_RECONNECT
                                            # Without INSTANCE: reconnect all instances
+ACE_RECOVER [INSTANCE=<n>]                 # Same as ACE_RECONNECT
 
 ACE_REDETECT                               # Re-type an instance stuck on ace1_json onto a
                                            # shared ACE2 bus (discovery-gated; skipped while
