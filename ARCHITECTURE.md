@@ -1374,6 +1374,7 @@ ACE_GET_STATUS [INSTANCE=<n>] [VERBOSE=1]
                                            
 ACE_RECONNECT [INSTANCE=<n>]               # Reconnect serial connection(s)
                                            # Without INSTANCE: reconnect all instances
+ACE_RECOVER [INSTANCE=<n>]                 # Same as ACE_RECONNECT
 
 ACE_REDETECT                               # Re-type an instance stuck on ace1_json onto a
                                            # shared ACE2 bus (discovery-gated; skipped while
@@ -1456,6 +1457,9 @@ ACE_RESET_PERSISTENT_INVENTORY [INSTANCE=<n>]
 ACE_RESET_ACTIVE_TOOLHEAD                  # Reset feed assist on all instances, clear
                                            # current and target tool, filament position
                                            # to bowden
+
+ACE_RESET                                  # The same, refused during a toolchange or
+                                           # print, or with filament in the path
 
 ACE_CLEANUP_STALE_VARS [CONFIRM=1]         # List stale ace2_bus_bindings_* and out-of-range
                                            # ace_inventory_N keys; CONFIRM=1 deletes them
