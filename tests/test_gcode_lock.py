@@ -7,6 +7,8 @@ the rule (kalico_gcode_fake) and check the G-code really ran.
 
 import configparser
 import logging
+import os
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +17,7 @@ from ace.gcode_lock import run_with_gcode_lock
 from ace.runout_monitor import RunoutMonitor
 from tests import test_manager
 from tests.kalico_gcode_fake import KalicoGCodeFake
+from tests.test_variables_file import SlowDisk
 
 
 # --- the helper -------------------------------------------------------------
@@ -71,15 +74,23 @@ def test_ready_sets_the_ace_pin_under_the_mutex(manager_and_fake):
     assert "SET_PIN PIN=ACE_Pro VALUE=1.0" in fake.executed
 
 
-def test_idle_flush_saves_dirty_state_under_the_mutex(manager_and_fake):
-    manager, fake, _ = manager_and_fake
+def test_idle_flush_waits_for_a_command_that_holds_the_mutex(manager_and_fake, tmp_path):
+    """A SAVE_VARIABLE that pauses mid-save must not be written over."""
+    manager, fake, fx = manager_and_fake
+    saved = tmp_path / "saved_variables.cfg"
+    fx.mock_save_vars.filename = str(saved)
     manager.state.set("ace_current_index", 3)
 
     manager._flush_if_idle(0.0)
-    fake.run_callbacks()
 
-    assert "SAVE_VARIABLE VARIABLE=ace_current_index VALUE=3" in fake.executed
-    assert not manager.state.has_pending
+    assert not saved.exists(), "written without taking the mutex"
+    held = []
+    real_flush = manager.state.flush
+    manager.state.flush = lambda: (held.append(fx.mock_gcode.mutex.test()), real_flush())
+    fake.run_callbacks()
+    assert held == [True]
+    assert manager.state.wait_for_writes(5)
+    assert saved.exists()
 
 
 def test_idle_flush_is_scheduled_once_while_one_is_waiting(manager_and_fake):
@@ -90,6 +101,35 @@ def test_idle_flush_is_scheduled_once_while_one_is_waiting(manager_and_fake):
     manager._flush_if_idle(2.0)
 
     assert len(fake._pending) == 1
+
+
+def test_idle_flush_runs_again_after_the_one_before(manager_and_fake, tmp_path):
+    manager, fake, fx = manager_and_fake
+    saved = tmp_path / "saved_variables.cfg"
+    fx.mock_save_vars.filename = str(saved)
+    for tool in (1, 2):
+        manager.state.set("ace_current_index", tool)
+
+        manager._flush_if_idle(0.0)
+        fake.run_callbacks()
+
+        assert manager.state.wait_for_writes(5)
+        cfg = configparser.ConfigParser()
+        cfg.read(saved)
+        assert cfg.get("Variables", "ace_current_index") == str(tool)
+
+
+def test_shutdown_returns_while_the_disk_hangs(manager_and_fake, tmp_path, monkeypatch):
+    manager, _, fx = manager_and_fake
+    fx.mock_save_vars.filename = str(tmp_path / "saved_variables.cfg")
+    disk = SlowDisk(monkeypatch)
+
+    manager._handle_shutdown()
+
+    assert disk.entered.wait(5)
+    assert not manager.state.wait_for_writes(0.0), "shutdown waited for the disk"
+    disk.release.set()
+    assert manager.state.wait_for_writes(5)
 
 
 def test_connection_issue_dialog_when_idle_runs_under_the_mutex(manager_and_fake):
@@ -116,6 +156,25 @@ def test_disconnect_writes_dirty_state_to_the_file_without_gcode(manager_and_fak
     cfg.read(saved)
     assert cfg.get("Variables", "ace_current_index") == "3"
     assert fake.executed == []
+
+
+def test_disconnect_waits_for_a_slow_write(manager_and_fake, tmp_path, monkeypatch):
+    """A RESTART reads the file again as soon as disconnect returns."""
+    manager, _, fx = manager_and_fake
+    saved = tmp_path / "saved_variables.cfg"
+    fx.mock_save_vars.filename = str(saved)
+    real_fsync = os.fsync
+
+    def slow_fsync(fd):
+        time.sleep(0.2)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", slow_fsync)
+    manager.state.set("ace_current_index", 3)
+
+    manager._handle_disconnect()
+
+    assert saved.exists()
 
 
 # --- runout monitor -----------------------------------------------------------

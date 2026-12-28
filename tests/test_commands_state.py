@@ -285,6 +285,22 @@ def test_flush_writes_pending_state(ace_setup):
     assert manager.state.flushes == 1
 
 
+@pytest.mark.parametrize("still_pending, message", [
+    (False, "Writing pending state"),
+    (True, "not saved"),
+])
+def test_flush_claims_no_more_than_it_knows(ace_setup, still_pending, message):
+    manager, _ = ace_setup
+    manager.state.has_pending = True
+    manager.state.flush = lambda: setattr(
+        manager.state, "has_pending", still_pending)
+    gcmd = FakeGcmd()
+
+    ace.commands.cmd_ACE_FLUSH(gcmd)
+
+    assert any(message in m for m in gcmd.messages())
+
+
 def test_flush_without_pending_state_writes_nothing(ace_setup):
     manager, _ = ace_setup
 

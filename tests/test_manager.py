@@ -17,6 +17,7 @@ import os
 import tempfile
 import time
 
+from ace import variables_file
 from ace.manager import AceManager, toolchange_in_progress_guard
 from tests.kalico_gcode_fake import KalicoGCodeFake, FakeMutex
 from ace.config import (
@@ -1561,6 +1562,9 @@ class TestStalePersistentKeyCleanup(unittest.TestCase):
         # Real file target so remove_keys() can rewrite it
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
+        # Runs before the removal above (cleanups are last in, first out):
+        # the writer thread must be out of the directory by then.
+        self.addCleanup(lambda: variables_file.SHARED_WRITER.wait(5))
         self.mock_save_vars.filename = os.path.join(
             self.tmpdir.name, "saved_variables.cfg"
         )
@@ -5130,20 +5134,25 @@ class TestUpdateAceSupportActiveState(unittest.TestCase):
 
     def test_flush_if_idle_flushes_when_not_printing(self):
         """Dirty state is flushed by _flush_if_idle when printer is idle."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.mock_printer.lookup_object("save_variables").filename = (
+            os.path.join(folder.name, "saved_variables.cfg"))
         self.manager.state.set("ace_current_index", 3)
         self.assertTrue(self.manager.state.has_pending)
 
         # print_stats returns 'standby' → idle
         mock_print_stats = Mock()
         mock_print_stats.get_status.return_value = {"state": "standby"}
+        lookup = self.mock_printer.lookup_object.side_effect
         self.mock_printer.lookup_object.side_effect = lambda name, default=None: (
-            mock_print_stats if name == "print_stats" else
-            self.mock_printer.lookup_object.return_value
+            mock_print_stats if name == "print_stats" else lookup(name, default)
         )
 
         fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
         self.manager._flush_if_idle(0.0)
         fake.run_callbacks()
+        self.assertTrue(self.manager.state.wait_for_writes(5))
         self.assertFalse(self.manager.state.has_pending)
 
     def test_flush_if_idle_skips_when_printing(self):

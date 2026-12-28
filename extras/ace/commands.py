@@ -2538,7 +2538,11 @@ def cmd_ACE_FLUSH(gcmd):
     manager = ace_get_manager(0)
     if manager.state.has_pending:
         manager.state.flush()
-        gcmd.respond_info("ACE: Pending state flushed to disk")
+        # The write runs on its own thread: it is not on disk yet here.
+        if manager.state.has_pending:
+            gcmd.respond_info("ACE: Pending state not saved, see klippy.log")
+        else:
+            gcmd.respond_info("ACE: Writing pending state")
     else:
         gcmd.respond_info("ACE: No pending state to flush")
 

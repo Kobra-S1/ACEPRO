@@ -6,26 +6,28 @@ write and persist-to-disk operation goes through a single gateway.
 
 **Deferred-flush strategy (Option A)**
 
+Every write replaces the whole file through ``VariablesFileWriter``: atomic,
+and on its own thread, so no call here blocks or pauses the reactor.
+
 ``set()`` updates RAM and marks the variable *dirty* for later flushing.
 ``set_and_save()`` updates RAM and — depending on *persistence_mode* —
 either flushes to disk immediately or defers the write like ``set()``.
 
-Use ``set()`` in time-critical paths (toolchanges, mid-print callbacks)
-where blocking Klipper's single-threaded reactor with synchronous
-``configparser.write()`` must be avoided.  Call ``flush()`` at a safe
-moment (print end, disconnect) to persist all dirty variables.
+Use ``set()`` in time-critical paths (toolchanges, mid-print callbacks).
+Call ``flush()`` at a safe moment (print end, disconnect) to persist all
+dirty variables.
 
 Persistence modes (set via ``persistence_mode`` in printer.cfg):
 
 - ``deferred`` *(default)*: ``set_and_save()`` behaves like ``set()`` —
   RAM + dirty mark only.  Disk writes happen only in ``flush()``.
-  Never blocks the reactor mid-print.
+  No disk load mid-print.
 - ``immediate``: ``set_and_save()`` writes to disk right away (legacy).
   Use when you want key state persisted even without a clean shutdown.
 
 Typical usage::
 
-    state = PersistentState(printer, gcode)
+    state = PersistentState(printer)
 
     # Read (always fresh from Klipper)
     tool = state.get("ace_current_index", -1)
@@ -40,9 +42,9 @@ Typical usage::
     state.flush()
 """
 
-import configparser
 import logging
-import shlex
+
+from . import variables_file
 
 
 class PersistentState:
@@ -54,19 +56,21 @@ class PersistentState:
     ``printer.lookup_object("save_variables")`` directly.
     """
 
-    def __init__(self, printer, gcode, persistence_mode="deferred"):
+    def __init__(self, printer, persistence_mode="deferred"):
         """
         Args:
             printer:          Klipper printer object
-            gcode:            Klipper gcode object (needed for SAVE_VARIABLE commands)
             persistence_mode: ``"deferred"`` (default) or ``"immediate"``.
                               Controls whether ``set_and_save()`` writes to disk
                               right away or defers to the next ``flush()`` call.
         """
         self.printer = printer
-        self.gcode = gcode
         self._immediate = (persistence_mode == "immediate")
         self._dirty = set()  # variable names awaiting disk flush
+        # The last flush_direct() could not hand the file over. Kept here:
+        # an earlier write that succeeds clears the writer's own flag.
+        self._not_handed_over = False
+        self._writer = variables_file.SHARED_WRITER
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -81,18 +85,6 @@ class PersistentState:
         """
         save_vars = self.printer.lookup_object("save_variables")
         return save_vars.allVariables
-
-    def _write_to_disk(self, varname, value):
-        """Issue one ``SAVE_VARIABLE`` gcode command for *varname*.
-
-        Klipper splits the parameters with POSIX ``shlex`` and reads the
-        value with ``ast.literal_eval``: a shell-quoted ``repr`` comes back
-        unchanged for every type stored here, quotes and ``;`` included.
-        ``flush_direct`` writes ``repr`` as well.
-        """
-        self.gcode.run_script_from_command(
-            f"SAVE_VARIABLE VARIABLE={varname} VALUE={shlex.quote(repr(value))}"
-        )
 
     # ------------------------------------------------------------------
     # Read
@@ -140,7 +132,7 @@ class PersistentState:
     def set_and_save(self, varname, value):
         """Update a variable in memory and persist according to the mode.
 
-        - ``immediate`` mode: writes to disk right away via ``SAVE_VARIABLE``.
+        - ``immediate`` mode: writes to disk right away.
         - ``deferred`` mode: behaves like ``set()`` — RAM update + dirty mark
           only; the actual disk write is deferred to the next ``flush()``.
 
@@ -151,11 +143,9 @@ class PersistentState:
             value:   Any JSON-serialisable value.
         """
         self._variables()[varname] = value
+        self._dirty.add(varname)
         if self._immediate:
-            self._dirty.discard(varname)  # no longer dirty — writing now
-            self._write_to_disk(varname, value)
-        else:
-            self._dirty.add(varname)  # deferred — will be flushed later
+            self.flush_direct()
 
     # ------------------------------------------------------------------
     # Flush — persist all dirty variables to disk
@@ -163,39 +153,25 @@ class PersistentState:
 
     @property
     def has_pending(self):
-        """``True`` when there are dirty variables awaiting disk flush."""
-        return bool(self._dirty)
+        """``True`` when the file does not hold what RAM does."""
+        return (bool(self._dirty) or self._not_handed_over
+                or self._writer.needs_rewrite)
 
     def flush(self):
-        """Write every dirty variable to ``saved_variables.cfg``.
+        """Write the variables if anything is pending, else do nothing."""
+        if self.has_pending:
+            self.flush_direct()
 
-        Each variable is written via a ``SAVE_VARIABLE`` gcode command; a
-        variable whose write fails stays dirty.
+    def wait_for_writes(self, timeout):
+        """Wait up to *timeout* seconds for the writer; True when it is done.
 
-        Safe to call when nothing is dirty — it simply returns.
+        For teardown only: it blocks the calling thread.
         """
-        if not self._dirty:
-            return
-
-        variables = self._variables()
-        for varname in list(self._dirty):
-            value = variables.get(varname)
-            try:
-                self._write_to_disk(varname, value)
-            except Exception:
-                # Stays dirty: the next flush, or flush_direct at
-                # shutdown, writes it.
-                logging.exception(
-                    "ACE: Failed to flush variable %s", varname
-                )
-                continue
-            self._dirty.discard(varname)
+        return self._writer.wait(timeout)
 
     def remove_keys(self, varnames):
         """Delete variables from RAM and from ``saved_variables.cfg``.
 
-        Klipper's ``SAVE_VARIABLE`` command cannot delete a variable, so
-        removal rewrites the whole file directly via ``flush_direct()``.
         Names not currently stored are ignored.
 
         Args:
@@ -216,33 +192,18 @@ class PersistentState:
         return removed
 
     def flush_direct(self):
-        """Write ALL in-memory variables directly to ``saved_variables.cfg``.
+        """Hand ALL variables to the writer and return without waiting.
 
-        Bypasses the GCode queue entirely — safe to call during shutdown or
-        emergency stop when ``run_script_from_command`` is unavailable or
-        would be rejected with "Printer is shutdown".
-
-        Writes the complete ``allVariables`` dict (not just dirty entries) so
-        that even ``set_and_save()`` calls whose queued ``SAVE_VARIABLE``
-        command was interrupted mid-shutdown are still persisted.
+        The whole ``allVariables`` dict, not just the dirty entries: the file
+        is replaced as one. A write that fails leaves ``has_pending`` true.
         """
         try:
             save_vars = self.printer.lookup_object("save_variables")
-            filename = save_vars.filename
-            variables = save_vars.allVariables
-
-            cfg = configparser.ConfigParser()
-            cfg.add_section("Variables")
-            for name, val in sorted(variables.items()):
-                cfg.set("Variables", name, repr(val))
-
-            with open(filename, "w") as fh:
-                cfg.write(fh)
-
+            self._writer.write(
+                save_vars.filename,
+                variables_file.render(save_vars.allVariables))
             self._dirty.clear()
-            logging.info(
-                "ACE: flush_direct wrote %d variable(s) to %s",
-                len(variables), filename
-            )
+            self._not_handed_over = False
         except Exception:
+            self._not_handed_over = True
             logging.exception("ACE: flush_direct failed")

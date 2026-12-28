@@ -4,7 +4,7 @@ Tests for AceManager.set_and_save_variable() method.
 Verifies:
 1. In-memory dict update (self.variables)
 2. save_vars.allVariables update
-3. Proper SAVE_VARIABLE command formatting on flush
+3. What a flush writes to the variables file
 4. Reference synchronization between self.variables and allVariables
 5. Deferred-flush dirty-flag semantics
 """
@@ -13,7 +13,7 @@ import pytest
 from unittest.mock import Mock
 from ace.manager import AceManager
 from ace.config import FILAMENT_STATE_SPLITTER, FILAMENT_STATE_NOZZLE
-from tests.test_persistent_state import _klipper_saved_value
+from tests.test_persistent_state import _saved
 
 
 class TestSetAndSaveVariable:
@@ -29,7 +29,11 @@ class TestSetAndSaveVariable:
         return gcode
 
     @pytest.fixture
-    def manager(self, mock_gcode, mock_config):
+    def saved_file(self, tmp_path):
+        return tmp_path / "saved_variables.cfg"
+
+    @pytest.fixture
+    def manager(self, mock_gcode, mock_config, saved_file):
         """Create AceManager instance for testing."""
         # Create a real dict for allVariables (not a Mock)
         all_variables = {
@@ -40,6 +44,7 @@ class TestSetAndSaveVariable:
 
         save_vars = Mock()
         save_vars.allVariables = all_variables
+        save_vars.filename = str(saved_file)
 
         # Get the printer from mock_config (created in conftest.py)
         mock_printer = mock_config.get_printer()
@@ -108,115 +113,41 @@ class TestSetAndSaveVariable:
         assert current_tool != -1
 
     # ------------------------------------------------------------------
-    # Flush -> disk-write formatting tests
+    # Flush -> disk-write tests
     # ------------------------------------------------------------------
 
-    def test_flush_string_variable(self, manager, mock_gcode):
-        """Written on flush, not on set."""
-        manager.set_and_save_variable("ace_filament_pos", FILAMENT_STATE_NOZZLE)
-        # Not yet written to disk
-        mock_gcode.run_script_from_command.assert_not_called()
-
+    @staticmethod
+    def _flush(manager):
         manager.state.flush()
+        assert manager.state.wait_for_writes(5)
 
-        command = mock_gcode.run_script_from_command.call_args[0][0]
-        assert command.startswith("SAVE_VARIABLE VARIABLE=ace_filament_pos VALUE=")
-        assert _klipper_saved_value(command) == FILAMENT_STATE_NOZZLE
+    @pytest.mark.parametrize("value", [
+        FILAMENT_STATE_NOZZLE, 0, -1, 3.14159, True, None, "",
+        "test\"value'with\\quotes",
+        [1, 2, 3, "test"],
+        {"slot": 0, "status": "ready", "temp": 220},
+    ])
+    def test_flush_writes_the_value_klipper_reads_back(
+            self, manager, saved_file, value):
+        manager.set_and_save_variable("test_var", value)
 
-    def test_flush_integer_variable(self, manager, mock_gcode):
-        manager.set_and_save_variable("ace_current_index", 0)
-        manager.state.flush()
+        self._flush(manager)
 
-        expected_cmd = 'SAVE_VARIABLE VARIABLE=ace_current_index VALUE=0'
-        mock_gcode.run_script_from_command.assert_called_with(expected_cmd)
+        assert _saved(saved_file)["test_var"] == value
 
-    def test_flush_dict_variable(self, manager, mock_gcode):
-        test_dict = {"slot": 0, "status": "ready", "temp": 220}
-        manager.set_and_save_variable("ace_inventory_0", test_dict)
-        manager.state.flush()
+    def test_flush_writes_every_variable_with_its_latest_value(
+            self, manager, saved_file):
+        manager.set_and_save_variable("ace_current_index", 1)
+        manager.set_and_save_variable("ace_current_index", 3)
+        manager.set_and_save_variable("ace_filament_pos", "nozzle")
 
-        command = mock_gcode.run_script_from_command.call_args[0][0]
-        assert command.startswith("SAVE_VARIABLE VARIABLE=ace_inventory_0 VALUE=")
-        assert _klipper_saved_value(command) == test_dict
+        self._flush(manager)
 
-    def test_flush_special_characters_in_string(self, manager, mock_gcode):
-        special_value = "test\"value'with\\quotes"
-        manager.set_and_save_variable("test_var", special_value)
-        assert manager.variables["test_var"] == special_value
-
-        manager.state.flush()
-
-        command = mock_gcode.run_script_from_command.call_args[0][0]
-        assert command.startswith("SAVE_VARIABLE VARIABLE=test_var VALUE=")
-        assert _klipper_saved_value(command) == special_value
-
-    def test_flush_boolean_variable(self, manager, mock_gcode):
-        manager.set_and_save_variable("ace_global_enabled", True)
-        assert manager.variables["ace_global_enabled"] is True
-
-        manager.state.flush()
-
-        expected_cmd = 'SAVE_VARIABLE VARIABLE=ace_global_enabled VALUE=True'
-        mock_gcode.run_script_from_command.assert_called_with(expected_cmd)
-
-    def test_flush_list_variable(self, manager, mock_gcode):
-        test_list = [1, 2, 3, "test"]
-        manager.set_and_save_variable("test_list", test_list)
-        assert manager.variables["test_list"] == test_list
-
-        manager.state.flush()
-
-        command = mock_gcode.run_script_from_command.call_args[0][0]
-        assert command.startswith("SAVE_VARIABLE VARIABLE=test_list VALUE=")
-        assert _klipper_saved_value(command) == test_list
-
-    def test_flush_empty_string(self, manager, mock_gcode):
-        manager.set_and_save_variable("test_var", "")
-        assert manager.variables["test_var"] == ""
-
-        manager.state.flush()
-
-        command = mock_gcode.run_script_from_command.call_args[0][0]
-        assert command.startswith("SAVE_VARIABLE VARIABLE=test_var VALUE=")
-        assert _klipper_saved_value(command) == ""
-
-    def test_flush_none_value(self, manager, mock_gcode):
-        manager.set_and_save_variable("test_var", None)
-        assert manager.variables["test_var"] is None
-
-        manager.state.flush()
-
-        expected_cmd = 'SAVE_VARIABLE VARIABLE=test_var VALUE=None'
-        mock_gcode.run_script_from_command.assert_called_with(expected_cmd)
-
-    def test_flush_zero_value(self, manager, mock_gcode):
-        manager.set_and_save_variable("ace_current_index", 0)
-        assert manager.variables["ace_current_index"] == 0
-
-        manager.state.flush()
-
-        expected_cmd = 'SAVE_VARIABLE VARIABLE=ace_current_index VALUE=0'
-        mock_gcode.run_script_from_command.assert_called_with(expected_cmd)
-
-    def test_flush_negative_value(self, manager, mock_gcode):
-        manager.set_and_save_variable("ace_current_index", -1)
-        assert manager.variables["ace_current_index"] == -1
-
-        manager.state.flush()
-
-        expected_cmd = 'SAVE_VARIABLE VARIABLE=ace_current_index VALUE=-1'
-        mock_gcode.run_script_from_command.assert_called_with(expected_cmd)
-
-    def test_flush_float_value(self, manager, mock_gcode):
-        manager.set_and_save_variable("test_float", 3.14159)
-        assert manager.variables["test_float"] == 3.14159
-
-        manager.state.flush()
-
-        import json
-        expected_value = json.dumps(3.14159)
-        expected_cmd = f'SAVE_VARIABLE VARIABLE=test_float VALUE={expected_value}'
-        mock_gcode.run_script_from_command.assert_called_with(expected_cmd)
+        assert _saved(saved_file) == {
+            "ace_current_index": 3,
+            "ace_filament_pos": "nozzle",
+            "ace_global_enabled": True,
+        }
 
     # ------------------------------------------------------------------
     # Deferred-flush dirty-flag tests
@@ -234,42 +165,26 @@ class TestSetAndSaveVariable:
         manager.state.set("ace_current_index", 5)
         assert manager.state.has_pending
 
-    def test_flush_clears_dirty(self, manager, mock_gcode):
+    def test_flush_clears_dirty(self, manager):
         """After flush the dirty set is empty."""
         manager.set_and_save_variable("ace_current_index", 5)
         assert manager.state.has_pending
-        manager.state.flush()
+        self._flush(manager)
         assert not manager.state.has_pending
 
-    def test_flush_no_op_when_clean(self, manager, mock_gcode):
-        """Flush with nothing dirty is a no-op -- no gcode calls."""
-        manager.state.flush()
-        mock_gcode.run_script_from_command.assert_not_called()
+    def test_flush_with_nothing_dirty_writes_nothing(self, manager, saved_file):
+        self._flush(manager)
+        assert not saved_file.exists()
 
-    def test_duplicate_set_and_save_flushes_once(self, manager, mock_gcode):
-        """Multiple writes to same variable produce only one flush write."""
-        manager.set_and_save_variable("ace_current_index", 1)
-        manager.set_and_save_variable("ace_current_index", 2)
-        manager.set_and_save_variable("ace_current_index", 3)
-        manager.state.flush()
-
-        # Only the latest value (3) should be flushed
-        assert manager.variables["ace_current_index"] == 3
-        mock_gcode.run_script_from_command.assert_called_once_with(
-            'SAVE_VARIABLE VARIABLE=ace_current_index VALUE=3'
-        )
-
-    def test_multiple_variables_flush_all(self, manager, mock_gcode):
-        """Flush writes all dirty variables."""
-        manager.set_and_save_variable("ace_current_index", 2)
-        manager.set_and_save_variable("ace_filament_pos", "nozzle")
-        manager.state.flush()
-
-        assert mock_gcode.run_script_from_command.call_count == 2
-
-    def test_set_and_save_defers_gcode(self, manager, mock_gcode):
-        """set_and_save does NOT issue gcode immediately."""
+    def test_set_and_save_defers_the_write(self, manager, saved_file):
         manager.set_and_save_variable("ace_current_index", 42)
+        assert manager.state.wait_for_writes(5)
+        assert not saved_file.exists()
+
+    def test_flush_runs_no_gcode(self, manager, mock_gcode):
+        """SAVE_VARIABLE rewrites the file in place, on Klipper's thread."""
+        manager.set_and_save_variable("ace_current_index", 2)
+        self._flush(manager)
         mock_gcode.run_script_from_command.assert_not_called()
 
 
