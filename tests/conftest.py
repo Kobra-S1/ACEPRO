@@ -26,6 +26,14 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_variables_writer(monkeypatch):
+    """The variables writer is process-global; no test inherits another's."""
+    from ace import variables_file
+    monkeypatch.setattr(
+        variables_file, "SHARED_WRITER", variables_file.VariablesFileWriter())
+
+
+@pytest.fixture(autouse=True)
 def _reset_ace_tool_base():
     """The tool base is process-global like ACE_INSTANCES; a test that sets
     it must not renumber the tools of the tests after it."""

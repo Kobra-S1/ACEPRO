@@ -17,6 +17,7 @@ from ace.gcode_lock import run_with_gcode_lock
 from ace.runout_monitor import RunoutMonitor
 from tests import test_manager
 from tests.kalico_gcode_fake import KalicoGCodeFake
+from tests.test_variables_file import SlowDisk
 
 
 # --- the helper -------------------------------------------------------------
@@ -71,6 +72,48 @@ def test_ready_sets_the_ace_pin_under_the_mutex(manager_and_fake):
     fake.run_callbacks()
 
     assert "SET_PIN PIN=ACE_Pro VALUE=1.0" in fake.executed
+
+
+def test_idle_flush_waits_for_a_command_that_holds_the_mutex(manager_and_fake, tmp_path):
+    """A SAVE_VARIABLE that pauses mid-save must not be written over."""
+    manager, fake, fx = manager_and_fake
+    saved = tmp_path / "saved_variables.cfg"
+    fx.mock_save_vars.filename = str(saved)
+    manager.state.set("ace_current_index", 3)
+
+    manager._flush_if_idle(0.0)
+
+    assert not saved.exists(), "written without taking the mutex"
+    held = []
+    real_flush = manager.state.flush
+    manager.state.flush = lambda: (held.append(fx.mock_gcode.mutex.test()), real_flush())
+    fake.run_callbacks()
+    assert held == [True]
+    assert manager.state.wait_for_writes(5)
+    assert saved.exists()
+
+
+def test_idle_flush_is_scheduled_once_while_one_is_waiting(manager_and_fake):
+    manager, fake, _ = manager_and_fake
+    manager.state.set("ace_current_index", 3)
+
+    manager._flush_if_idle(0.0)
+    manager._flush_if_idle(2.0)
+
+    assert len(fake._pending) == 1
+
+
+def test_shutdown_returns_while_the_disk_hangs(manager_and_fake, tmp_path, monkeypatch):
+    manager, _, fx = manager_and_fake
+    fx.mock_save_vars.filename = str(tmp_path / "saved_variables.cfg")
+    disk = SlowDisk(monkeypatch)
+
+    manager._handle_shutdown()
+
+    assert disk.entered.wait(5)
+    assert not manager.state.wait_for_writes(0.0), "shutdown waited for the disk"
+    disk.release.set()
+    assert manager.state.wait_for_writes(5)
 
 
 def test_connection_issue_dialog_when_idle_runs_under_the_mutex(manager_and_fake):

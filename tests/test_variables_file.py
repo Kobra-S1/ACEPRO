@@ -2,6 +2,7 @@
 
 import configparser
 import os
+import stat
 import threading
 
 import pytest
@@ -25,7 +26,7 @@ def _values(path):
     return dict(cfg.items("Variables"))
 
 
-class _SlowDisk:
+class SlowDisk:
     """fsync that hangs until released, as a busy SD card does."""
 
     def __init__(self, monkeypatch):
@@ -53,7 +54,7 @@ def test_the_file_is_replaced_and_nothing_is_left_beside_it(saved):
 
 
 def test_the_caller_does_not_wait_for_a_slow_disk(saved, monkeypatch):
-    disk = _SlowDisk(monkeypatch)
+    disk = SlowDisk(monkeypatch)
     writer = VariablesFileWriter()
 
     writer.write(str(saved), render({"new": 2}))  # would hang here if it blocked
@@ -67,7 +68,7 @@ def test_the_caller_does_not_wait_for_a_slow_disk(saved, monkeypatch):
 
 
 def test_the_newest_of_the_writes_queued_behind_a_slow_one_wins(saved, monkeypatch):
-    disk = _SlowDisk(monkeypatch)
+    disk = SlowDisk(monkeypatch)
     writer = VariablesFileWriter()
 
     writer.write(str(saved), render({"n": 1}))
@@ -98,7 +99,7 @@ def test_a_failed_write_keeps_the_old_file(saved, monkeypatch, call):
 
 def test_a_newer_write_by_someone_else_is_not_overwritten(saved, monkeypatch):
     # Klipper's own SAVE_VARIABLE, while ACE's snapshot waits for the disk.
-    disk = _SlowDisk(monkeypatch)
+    disk = SlowDisk(monkeypatch)
     writer = VariablesFileWriter()
     writer.write(str(saved), render({"ace": 1}))
     assert disk.entered.wait(TIMEOUT)
@@ -130,3 +131,55 @@ def test_a_value_klipper_could_not_read_back_is_refused():
     # It would reach the file and stop Klipper at its next start.
     with pytest.raises(ValueError, match="bad"):
         render({"bad": float("inf")})
+
+
+def test_an_unexpected_error_does_not_end_all_saving(saved, monkeypatch):
+    def fail(_fd):
+        raise MemoryError
+
+    writer = VariablesFileWriter()
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fsync", fail)
+        writer.write(str(saved), render({"new": 2}))
+        assert writer.wait(TIMEOUT)
+    assert writer.needs_rewrite
+    assert os.listdir(saved.parent) == [saved.name]
+
+    writer.write(str(saved), render({"new": 3}))
+
+    assert writer.wait(TIMEOUT)
+    assert _values(saved) == {"new": "3"}
+
+
+def test_a_thread_that_cannot_start_leaves_the_writer_usable(saved, monkeypatch):
+    def fail(_thread):
+        raise RuntimeError("can't start new thread")
+
+    writer = VariablesFileWriter()
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", fail)
+        with pytest.raises(RuntimeError):
+            writer.write(str(saved), render({"new": 2}))
+    assert writer.wait(TIMEOUT)
+
+    writer.write(str(saved), render({"new": 3}))
+
+    assert writer.wait(TIMEOUT)
+    assert _values(saved) == {"new": "3"}
+
+
+def test_the_rename_is_synced_through_the_directory(saved, monkeypatch):
+    synced = []
+    real = os.fsync
+
+    def fsync(fd):
+        synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    writer = VariablesFileWriter()
+
+    writer.write(str(saved), render({"new": 2}))
+
+    assert writer.wait(TIMEOUT)
+    assert synced == [False, True]

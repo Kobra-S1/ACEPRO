@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from ace.persistent_state import PersistentState
+from tests.test_variables_file import SlowDisk
 
 
 def _make_state(all_variables=None, persistence_mode="deferred", filename="/nonexistent/saved_variables.cfg"):
@@ -120,6 +121,55 @@ class TestPersistentStateFlush:
         log_exc.assert_called_once_with("ACE: flush_direct failed")
         assert state.has_pending
         assert _saved(filename) == {"a": 1}
+
+    def test_a_removal_that_cannot_be_written_stays_pending(self, tmp_path):
+        state, _printer, _save_vars = _make_state(
+            all_variables={"stale": 1, "bad": float("nan")},
+            filename=str(tmp_path / "saved_variables.cfg"))
+
+        state.remove_keys(["stale"])
+
+        assert state.has_pending
+
+
+class TestPersistentStateNeverWaitsForTheDisk:
+    """Klipper's reactor calls these; a slow SD card must not hold it."""
+
+    @pytest.mark.parametrize("save", [
+        lambda state: (state.set("a", 2), state.flush()),
+        lambda state: state.set_and_save("a", 2),
+        lambda state: state.flush_direct(),
+    ], ids=["flush", "immediate set_and_save", "flush_direct"])
+    def test_returns_while_the_disk_hangs(self, save, tmp_path, monkeypatch):
+        disk = SlowDisk(monkeypatch)
+        state, _printer, _save_vars = _make_state(
+            all_variables={"a": 2}, persistence_mode="immediate",
+            filename=str(tmp_path / "saved_variables.cfg"))
+
+        save(state)
+
+        assert disk.entered.wait(5)
+        assert not state.wait_for_writes(0.0), "the write is still in flight"
+        disk.release.set()
+        assert state.wait_for_writes(5)
+
+    def test_a_restart_queues_behind_the_write_still_in_flight(
+            self, tmp_path, monkeypatch):
+        disk = SlowDisk(monkeypatch)
+        filename = tmp_path / "saved_variables.cfg"
+        before, _printer, _save_vars = _make_state(
+            all_variables={"a": 1}, filename=str(filename))
+        before.flush_direct()
+        assert disk.entered.wait(5)
+
+        after, _printer, _save_vars = _make_state(
+            all_variables={"a": 2}, filename=str(filename))
+        assert not after.wait_for_writes(0.0), "the old write is still its own"
+        after.flush_direct()
+        disk.release.set()
+
+        assert after.wait_for_writes(5)
+        assert _saved(filename) == {"a": 2}
 
 
 class TestPersistentStateRemoveKeys:

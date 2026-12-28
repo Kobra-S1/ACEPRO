@@ -1322,7 +1322,7 @@ The integration handles three ways of identifying spools:
 | `ACE_REDETECT` | Re-detect an instance mis-typed at startup (e.g. ACE2 adapter enumerated late) | - |
 | `ACE_RESET_SHARED_BUS_BINDINGS` | Clear persisted ACE2 shared-bus bindings | `[RECONNECT=1\|0] [DELAY=2.0]` |
 | `ACE_CLEANUP_STALE_VARS` | List stale ACE saved variables; delete them with `CONFIRM=1` | `[CONFIRM=1]` |
-| `ACE_FLUSH` | Write pending saved-variable changes to disk now | - |
+| `ACE_FLUSH` | Start writing pending saved-variable changes to disk | - |
 | `ACE_DEBUG_SENSORS` | Print all sensor states | - |
 | `ACE_DEBUG_STATE` | Print manager and instance state | - |
 | `ACE_DEBUG` | Send raw debug request to hardware | `[INSTANCE=<0-3>] [METHOD=<name>] [PARAMS=<json>]` (defaults: instance 0, `get_status`) |

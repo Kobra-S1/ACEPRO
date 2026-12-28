@@ -10,6 +10,7 @@ so it is safe in ``klippy:shutdown`` handlers.
 
 import ast
 import configparser
+import contextlib
 import io
 import logging
 import os
@@ -42,13 +43,16 @@ def render(variables):
     return out.getvalue()
 
 
+def _stamp_of(info):
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
 def _stamp(path):
     """Identifies one version of the file; None when there is no file."""
     try:
-        info = os.stat(path)
+        return _stamp_of(os.stat(path))
     except OSError:
         return None
-    return info.st_ino, info.st_mtime_ns, info.st_size
 
 
 class VariablesFileWriter:
@@ -74,9 +78,10 @@ class VariablesFileWriter:
             self._pending = job
             if self._thread is None:
                 # Not a daemon: a normal exit finishes the write.
-                self._thread = threading.Thread(
+                thread = threading.Thread(
                     target=self._run, name="ace-variables")
-                self._thread.start()
+                thread.start()  # raises when the system has no thread left
+                self._thread = thread
 
     def wait(self, timeout):
         """Wait up to *timeout* seconds; True when nothing is left to write."""
@@ -96,29 +101,35 @@ class VariablesFileWriter:
                     return
             try:
                 self._replace(*job)
-            except OSError:
+            except Exception:
+                # Anything that ends this thread ends all saving.
                 self.needs_rewrite = True
                 logging.exception("ACE: writing %s failed", job[0])
 
     def _replace(self, path, text, seen):
         temp = path + TEMP_SUFFIX
-        with open(temp, "w") as fh:
-            if seen is not None:
-                os.fchmod(fh.fileno(), stat.S_IMODE(os.stat(path).st_mode))
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        try:
+            with open(temp, "w") as fh:
+                if seen is not None:
+                    os.fchmod(fh.fileno(), stat.S_IMODE(os.stat(path).st_mode))
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+                written = _stamp_of(os.fstat(fh.fileno()))
 
-        # Klipper's SAVE_VARIABLE writes the same file. What it wrote after
-        # *text* was taken is newer, and holds ACE's variables too.
-        if _stamp(path) not in (seen, self._own_stamp):
-            os.unlink(temp)
-            self.needs_rewrite = True
-            logging.info("ACE: %s changed meanwhile, not overwritten", path)
-            return
-        os.replace(temp, path)
-        self._own_stamp = _stamp(path)
-        self.needs_rewrite = False
+            # Klipper's SAVE_VARIABLE writes the same file. What it wrote
+            # after *text* was taken is newer: leave it, and write again at
+            # the next flush.
+            if _stamp(path) not in (seen, self._own_stamp):
+                self.needs_rewrite = True
+                logging.info("ACE: %s changed meanwhile, not overwritten", path)
+                return
+            os.replace(temp, path)
+            self._own_stamp = written
+            self.needs_rewrite = False
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp)  # still there only when it was not renamed
 
         directory = os.open(os.path.dirname(path), os.O_RDONLY)
         try:
@@ -126,3 +137,8 @@ class VariablesFileWriter:
         finally:
             os.close(directory)
         logging.info("ACE: wrote %s", path)
+
+
+#: One per process. Klipper's RESTART keeps the modules, so a write still
+#: waiting for a stalled card stays ahead of the next instance's writes.
+SHARED_WRITER = VariablesFileWriter()

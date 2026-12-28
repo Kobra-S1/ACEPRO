@@ -1139,7 +1139,9 @@ are only reached when feed assist is not active.
 The write runs on its own thread: a slow SD card can hold an `fsync` for seconds, and
 Klipper's reactor must not wait (MCU "Timer too close"). Nothing pauses the reactor,
 which Klipper forbids in `klippy:shutdown` handlers. Only `klippy:disconnect` waits
-(at most 10 s), after the reactor has ended. `SAVE_VARIABLE` is not used because
+(at most 10 s), after the reactor has ended. One writer serves the whole process, so it
+keeps the order of writes across `RESTART`. The idle flush takes the G-code mutex, so it
+cannot run while a macro's `SAVE_VARIABLE` is in progress. `SAVE_VARIABLE` is not used because
 Klipper rewrites the file in place; it stays in use by macros, so the writer does not
 overwrite a file that changed after its text was taken (proof:
 `tests/test_variables_file.py`).

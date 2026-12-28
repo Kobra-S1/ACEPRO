@@ -44,7 +44,7 @@ Typical usage::
 
 import logging
 
-from .variables_file import VariablesFileWriter, render
+from . import variables_file
 
 
 class PersistentState:
@@ -67,7 +67,7 @@ class PersistentState:
         self.printer = printer
         self._immediate = (persistence_mode == "immediate")
         self._dirty = set()  # variable names awaiting disk flush
-        self._writer = VariablesFileWriter()
+        self._writer = variables_file.SHARED_WRITER
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -196,7 +196,9 @@ class PersistentState:
         try:
             save_vars = self.printer.lookup_object("save_variables")
             self._writer.write(
-                save_vars.filename, render(save_vars.allVariables))
+                save_vars.filename,
+                variables_file.render(save_vars.allVariables))
             self._dirty.clear()
         except Exception:
+            self._writer.needs_rewrite = True
             logging.exception("ACE: flush_direct failed")

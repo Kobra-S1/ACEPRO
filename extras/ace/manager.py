@@ -358,6 +358,7 @@ class AceManager:
             "ace_connection_supervision", True
         )
         self._connection_issue_shown = False  # Track if dialog is currently shown
+        self._idle_flush_scheduled = False
         # The issue a queued connection pause shows (connection_pause).
         self._pending_connection_issue = None
         self._last_connection_status = {}     # Track per-instance connection state
@@ -2917,7 +2918,7 @@ class AceManager:
         this method only acts as a safety net for idle / standalone
         commands that left variables dirty.
         """
-        if not self.state.has_pending:
+        if not self.state.has_pending or self._idle_flush_scheduled:
             return
 
         # Mid-print, leave it to print end and disconnect: no disk load then.
@@ -2931,7 +2932,17 @@ class AceManager:
             except Exception:
                 pass
 
-        self.state.flush()
+        # A running SAVE_VARIABLE holds the mutex and may pause mid-save
+        # (a Klipper fork writes in an executor): a flush then would replace
+        # the file without the value being saved.
+        self._idle_flush_scheduled = True
+        run_with_gcode_lock(self.reactor, self.gcode, self._run_idle_flush)
+
+    def _run_idle_flush(self):
+        try:
+            self.state.flush()
+        finally:
+            self._idle_flush_scheduled = False
 
     def _check_connection_health(self, eventtime):
         """

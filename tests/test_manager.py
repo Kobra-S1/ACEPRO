@@ -5145,7 +5145,9 @@ class TestUpdateAceSupportActiveState(unittest.TestCase):
             mock_print_stats if name == "print_stats" else lookup(name, default)
         )
 
+        fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
         self.manager._flush_if_idle(0.0)
+        fake.run_callbacks()
         self.assertTrue(self.manager.state.wait_for_writes(5))
         self.assertFalse(self.manager.state.has_pending)
 
