@@ -43,7 +43,7 @@ class TestStopActivityOnShutdown(unittest.TestCase):
 
         # Real PersistentState over the mocked save_variables dict.
         self.mock_manager = Mock()
-        self.mock_manager.state = PersistentState(self.mock_printer, self.mock_gcode)
+        self.mock_manager.state = PersistentState(self.mock_printer)
         INSTANCE_MANAGERS[0] = self.mock_manager
 
         self.ace_config = {

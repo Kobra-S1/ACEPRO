@@ -3083,7 +3083,7 @@ class TestFullUnloadCommand:
         printer = Mock()
         printer.lookup_object = Mock(return_value=save_vars)
         manager = INSTANCE_MANAGERS[0]
-        manager.state = PersistentState(printer, Mock())
+        manager.state = PersistentState(printer)
         manager.full_unload_slot = Mock(return_value=True)
         for num, statuses in extra_instances:
             inst = Mock()

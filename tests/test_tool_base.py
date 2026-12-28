@@ -184,7 +184,7 @@ class TestBaseAtStartup:
         printer.lookup_object = Mock(
             side_effect=lambda name, default=None: {
                 "save_variables": save_variables}.get(name, default))
-        state = PersistentState(printer, Mock())
+        state = PersistentState(printer)
         return apply_tool_base(tool_changer, state), state
 
     def test_the_tool_changer_sets_the_base(self):

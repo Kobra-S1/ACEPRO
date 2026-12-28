@@ -7,6 +7,8 @@ the rule (kalico_gcode_fake) and check the G-code really ran.
 
 import configparser
 import logging
+import os
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -71,27 +73,6 @@ def test_ready_sets_the_ace_pin_under_the_mutex(manager_and_fake):
     assert "SET_PIN PIN=ACE_Pro VALUE=1.0" in fake.executed
 
 
-def test_idle_flush_saves_dirty_state_under_the_mutex(manager_and_fake):
-    manager, fake, _ = manager_and_fake
-    manager.state.set("ace_current_index", 3)
-
-    manager._flush_if_idle(0.0)
-    fake.run_callbacks()
-
-    assert "SAVE_VARIABLE VARIABLE=ace_current_index VALUE=3" in fake.executed
-    assert not manager.state.has_pending
-
-
-def test_idle_flush_is_scheduled_once_while_one_is_waiting(manager_and_fake):
-    manager, fake, _ = manager_and_fake
-    manager.state.set("ace_current_index", 3)
-
-    manager._flush_if_idle(0.0)
-    manager._flush_if_idle(2.0)
-
-    assert len(fake._pending) == 1
-
-
 def test_connection_issue_dialog_when_idle_runs_under_the_mutex(manager_and_fake):
     manager, fake, _ = manager_and_fake
     unstable = [{"instance": 0, "connected": True, "recent_reconnects": 1,
@@ -116,6 +97,25 @@ def test_disconnect_writes_dirty_state_to_the_file_without_gcode(manager_and_fak
     cfg.read(saved)
     assert cfg.get("Variables", "ace_current_index") == "3"
     assert fake.executed == []
+
+
+def test_disconnect_waits_for_a_slow_write(manager_and_fake, tmp_path, monkeypatch):
+    """A RESTART reads the file again as soon as disconnect returns."""
+    manager, _, fx = manager_and_fake
+    saved = tmp_path / "saved_variables.cfg"
+    fx.mock_save_vars.filename = str(saved)
+    real_fsync = os.fsync
+
+    def slow_fsync(fd):
+        time.sleep(0.2)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", slow_fsync)
+    manager.state.set("ace_current_index", 3)
+
+    manager._handle_disconnect()
+
+    assert saved.exists()
 
 
 # --- runout monitor -----------------------------------------------------------

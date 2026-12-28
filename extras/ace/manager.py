@@ -141,6 +141,11 @@ def toolchange_in_progress_guard(method):
     return wrapper
 
 
+# How long klippy:disconnect waits for the variables file; a slow SD card
+# takes seconds, a dead one must not hang the restart.
+DISCONNECT_WRITE_TIMEOUT_S = 10.0
+
+
 class AceManager:
     """
     Main orchestrator for multiple ACE Pro units.
@@ -214,7 +219,7 @@ class AceManager:
         INSTANCE_MANAGERS.clear()
 
         persistence_mode = self.ace_config.get("persistence_mode", "deferred")
-        self.state = PersistentState(self.printer, self.gcode, persistence_mode=persistence_mode)
+        self.state = PersistentState(self.printer, persistence_mode=persistence_mode)
         self.gcode.respond_info(f"ACE: Persistence mode: {persistence_mode}")
         self.variables = self.state.get_all()
         # ACE global-enable authority:
@@ -353,7 +358,6 @@ class AceManager:
             "ace_connection_supervision", True
         )
         self._connection_issue_shown = False  # Track if dialog is currently shown
-        self._idle_flush_scheduled = False
         # The issue a queued connection pause shows (connection_pause).
         self._pending_connection_issue = None
         self._last_connection_status = {}     # Track per-instance connection state
@@ -604,9 +608,8 @@ class AceManager:
         ``AceInstance.stop_activity_on_shutdown``), since a Klipper shutdown
         does not reach the ACE.
 
-        Then uses ``flush_direct()`` to write directly to ``saved_variables.cfg``
-        without going through the GCode queue, which is unavailable (or
-        rejected with "Printer is shutdown") at this point.
+        Then hands the variables to ``flush_direct()``, which neither waits
+        nor pauses: Klipper forbids pausing in this handler.
         """
         for instance in self.instances:
             try:
@@ -636,13 +639,12 @@ class AceManager:
         """Called on Klipper disconnect. Stops monitoring and disconnects all ACE instances."""
         self.gcode.respond_info("ACE: Disconnecting")
 
-        # Flush any dirty persistent state to disk before we tear down.
-        # Use the direct, GCode-free write path: after a klippy:shutdown
-        # SAVE_VARIABLE raises "Printer is shutdown", and this handler does
-        # not hold the G-code mutex, which Kalico requires for
-        # run_script_from_command().
+        # Flush to disk before we tear down, and wait: a RESTART reads the
+        # file again. The reactor has ended, so waiting blocks nothing.
         try:
             self.state.flush_direct()
+            if not self.state.wait_for_writes(DISCONNECT_WRITE_TIMEOUT_S):
+                logging.warning("ACE: the variables file is still being written")
         except Exception:
             logging.exception("ACE: Failed to flush state on disconnect")
 
@@ -2915,12 +2917,10 @@ class AceManager:
         this method only acts as a safety net for idle / standalone
         commands that left variables dirty.
         """
-        if not self.state.has_pending or self._idle_flush_scheduled:
+        if not self.state.has_pending:
             return
 
-        # Check whether a print is in progress — if so, leave dirty
-        # state alone so we don't block the reactor with disk I/O
-        # mid-print.  print-end / disconnect will handle it.
+        # Mid-print, leave it to print end and disconnect: no disk load then.
         print_stats = self.printer.lookup_object("print_stats", None)
         if print_stats:
             try:
@@ -2931,16 +2931,7 @@ class AceManager:
             except Exception:
                 pass
 
-        # The monitor timer does not hold the G-code mutex that
-        # SAVE_VARIABLE needs; one flush waits for it at a time.
-        self._idle_flush_scheduled = True
-        run_with_gcode_lock(self.reactor, self.gcode, self._run_idle_flush)
-
-    def _run_idle_flush(self):
-        try:
-            self.state.flush()
-        finally:
-            self._idle_flush_scheduled = False
+        self.state.flush()
 
     def _check_connection_health(self, eventtime):
         """

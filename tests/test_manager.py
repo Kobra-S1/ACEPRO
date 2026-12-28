@@ -5130,20 +5130,23 @@ class TestUpdateAceSupportActiveState(unittest.TestCase):
 
     def test_flush_if_idle_flushes_when_not_printing(self):
         """Dirty state is flushed by _flush_if_idle when printer is idle."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.mock_printer.lookup_object("save_variables").filename = (
+            os.path.join(folder.name, "saved_variables.cfg"))
         self.manager.state.set("ace_current_index", 3)
         self.assertTrue(self.manager.state.has_pending)
 
         # print_stats returns 'standby' → idle
         mock_print_stats = Mock()
         mock_print_stats.get_status.return_value = {"state": "standby"}
+        lookup = self.mock_printer.lookup_object.side_effect
         self.mock_printer.lookup_object.side_effect = lambda name, default=None: (
-            mock_print_stats if name == "print_stats" else
-            self.mock_printer.lookup_object.return_value
+            mock_print_stats if name == "print_stats" else lookup(name, default)
         )
 
-        fake = KalicoGCodeFake(self.mock_gcode, self.mock_reactor)
         self.manager._flush_if_idle(0.0)
-        fake.run_callbacks()
+        self.assertTrue(self.manager.state.wait_for_writes(5))
         self.assertFalse(self.manager.state.has_pending)
 
     def test_flush_if_idle_skips_when_printing(self):

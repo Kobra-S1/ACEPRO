@@ -1133,11 +1133,17 @@ are only reached when feed assist is not active.
 - **Configurable persistence**: `set_and_save()` obeys `persistence_mode`
   - `deferred` (default): behaves like `set()` (dirty-only until `flush()`)
   - `immediate`: writes to disk right away (legacy behaviour)
-- **Type-safe serialisation**: handles `bool`, `str`, `dict`/`list`, `int`/`float` with correct Klipper `SAVE_VARIABLE` formatting
+- **Own atomic writer** (`variables_file.py`): the whole file is written to a temporary file, synced and renamed over the old one, so a power cut leaves the old or the new content. Values that Klipper cannot read back are refused
 
 **Design Rationale:**
-Using `set()` in time-critical paths (toolchanges, mid-print callbacks) avoids blocking
-Klipper's single-threaded reactor with synchronous `configparser.write()`.
+The write runs on its own thread: a slow SD card can hold an `fsync` for seconds, and
+Klipper's reactor must not wait (MCU "Timer too close"). Nothing pauses the reactor,
+which Klipper forbids in `klippy:shutdown` handlers. Only `klippy:disconnect` waits
+(at most 10 s), after the reactor has ended. `SAVE_VARIABLE` is not used because
+Klipper rewrites the file in place; it stays in use by macros, so the writer does not
+overwrite a file that changed after its text was taken (proof:
+`tests/test_variables_file.py`).
+Using `set()` in time-critical paths avoids disk load mid-print.
 `set_and_save()` defaults to the same deferred behaviour (safer mid-print) unless
 `persistence_mode=immediate` is set in config. `flush()` is called at safe moments
 (print end, disconnect) to persist all dirty variables.
@@ -2075,7 +2081,7 @@ ACE heartbeat/status response
   -> AceInstance._status_update_callback()
      -> inventory changed?
         -> manager._sync_inventory_to_persistent(instance_num)
-           -> SAVE_VARIABLE (existing inventory persistence)
+           -> PersistentState (existing inventory persistence)
            -> manager._sync_moonraker_lane_data(...)
               -> MoonrakerLaneSyncAdapter.sync_now(...)
                  -> GET existing namespace
