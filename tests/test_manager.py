@@ -17,6 +17,7 @@ import os
 import tempfile
 import time
 
+from ace import variables_file
 from ace.manager import AceManager, toolchange_in_progress_guard
 from tests.kalico_gcode_fake import KalicoGCodeFake, FakeMutex
 from ace.config import (
@@ -1561,6 +1562,9 @@ class TestStalePersistentKeyCleanup(unittest.TestCase):
         # Real file target so remove_keys() can rewrite it
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
+        # Runs before the removal above (cleanups are last in, first out):
+        # the writer thread must be out of the directory by then.
+        self.addCleanup(lambda: variables_file.SHARED_WRITER.wait(5))
         self.mock_save_vars.filename = os.path.join(
             self.tmpdir.name, "saved_variables.cfg"
         )

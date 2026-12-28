@@ -67,6 +67,9 @@ class PersistentState:
         self.printer = printer
         self._immediate = (persistence_mode == "immediate")
         self._dirty = set()  # variable names awaiting disk flush
+        # The last flush_direct() could not hand the file over. Kept here:
+        # an earlier write that succeeds clears the writer's own flag.
+        self._not_handed_over = False
         self._writer = variables_file.SHARED_WRITER
 
     # ------------------------------------------------------------------
@@ -151,7 +154,8 @@ class PersistentState:
     @property
     def has_pending(self):
         """``True`` when the file does not hold what RAM does."""
-        return bool(self._dirty) or self._writer.needs_rewrite
+        return (bool(self._dirty) or self._not_handed_over
+                or self._writer.needs_rewrite)
 
     def flush(self):
         """Write the variables if anything is pending, else do nothing."""
@@ -199,6 +203,7 @@ class PersistentState:
                 save_vars.filename,
                 variables_file.render(save_vars.allVariables))
             self._dirty.clear()
+            self._not_handed_over = False
         except Exception:
-            self._writer.needs_rewrite = True
+            self._not_handed_over = True
             logging.exception("ACE: flush_direct failed")

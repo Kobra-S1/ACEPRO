@@ -103,6 +103,22 @@ def test_idle_flush_is_scheduled_once_while_one_is_waiting(manager_and_fake):
     assert len(fake._pending) == 1
 
 
+def test_idle_flush_runs_again_after_the_one_before(manager_and_fake, tmp_path):
+    manager, fake, fx = manager_and_fake
+    saved = tmp_path / "saved_variables.cfg"
+    fx.mock_save_vars.filename = str(saved)
+    for tool in (1, 2):
+        manager.state.set("ace_current_index", tool)
+
+        manager._flush_if_idle(0.0)
+        fake.run_callbacks()
+
+        assert manager.state.wait_for_writes(5)
+        cfg = configparser.ConfigParser()
+        cfg.read(saved)
+        assert cfg.get("Variables", "ace_current_index") == str(tool)
+
+
 def test_shutdown_returns_while_the_disk_hangs(manager_and_fake, tmp_path, monkeypatch):
     manager, _, fx = manager_and_fake
     fx.mock_save_vars.filename = str(tmp_path / "saved_variables.cfg")

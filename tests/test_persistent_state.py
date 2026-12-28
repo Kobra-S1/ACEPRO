@@ -132,6 +132,23 @@ class TestPersistentStateFlush:
         assert state.has_pending
 
 
+    def test_an_earlier_write_does_not_forget_a_failed_removal(
+            self, tmp_path, monkeypatch):
+        disk = SlowDisk(monkeypatch)
+        state, _printer, save_vars = _make_state(
+            all_variables={"stale": 1},
+            filename=str(tmp_path / "saved_variables.cfg"))
+        state.flush_direct()
+        assert disk.entered.wait(5)
+        save_vars.allVariables["bad"] = float("nan")
+
+        state.remove_keys(["stale"])
+        disk.release.set()
+
+        assert state.wait_for_writes(5)
+        assert state.has_pending
+
+
 class TestPersistentStateNeverWaitsForTheDisk:
     """Klipper's reactor calls these; a slow SD card must not hold it."""
 

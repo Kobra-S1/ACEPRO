@@ -113,6 +113,27 @@ def test_a_newer_write_by_someone_else_is_not_overwritten(saved, monkeypatch):
     assert os.listdir(saved.parent) == [saved.name]
 
 
+def test_a_write_right_after_the_rename_survives_the_queued_one(saved, monkeypatch):
+    disk = SlowDisk(monkeypatch)
+    real_replace = os.replace
+
+    def replace_then_someone_else_writes(source, target):
+        real_replace(source, target)
+        saved.write_text("[Variables]\nfrom_klipper = 'newer'\n\n")
+        monkeypatch.setattr(os, "replace", real_replace)
+
+    monkeypatch.setattr(os, "replace", replace_then_someone_else_writes)
+    writer = VariablesFileWriter()
+    writer.write(str(saved), render({"ace": 1}))
+    assert disk.entered.wait(TIMEOUT)
+    writer.write(str(saved), render({"ace": 2}))  # taken before that write
+    disk.release.set()
+
+    assert writer.wait(TIMEOUT)
+    assert _values(saved) == {"from_klipper": "'newer'"}
+    assert writer.needs_rewrite
+
+
 def test_a_symlinked_file_stays_a_link_and_keeps_its_mode(saved, tmp_path):
     saved.chmod(0o640)
     link = tmp_path / "link.cfg"
