@@ -488,6 +488,9 @@ G9111 bedTemp=[first_layer_bed_temperature] extruderTemp=[first_layer_temperatur
 - `tool` - Initial tool index (from `[initial_tool]` Orca variable)
 - `SKIP_PURGE_FOR_ALREADY_LOADED_TOOL` - (Optional, K3/K3M configs) Skip purge if the same tool is already loaded and detected at nozzle. This saves time on print restarts. Set to `0` to always purge. The KS1/KS1M configs always skip in that case; the KX config never skips.
 
+Front ends that expect a `PRINT_START` macro, such as HelixScreen, find one in
+the printer configs. It takes `BED`, `EXTRUDER` and `TOOL` and calls `G9111`.
+
 2. **Update End G-code**
 
 Update your Orca slicer end machine-gcode to call PRINT_END macro:
